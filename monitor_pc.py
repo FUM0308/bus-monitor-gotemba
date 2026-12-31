@@ -244,7 +244,7 @@ def fetch_text(page, d):
         pass
     page.wait_for_timeout(2000)
     page.wait_for_function(
-        "() => /運賃確認|見つかりません|ありません/.test(document.body.innerText)",
+        r"() => /\d{2}\/\d{2}\s+\d{1,2}:\d{2}|運賃確認|見つかりません|ありません|該当/.test(document.body.innerText)",
         timeout=30000)
     page.wait_for_timeout(1500)
     # 便が多い場合に備え、下までスクロールし、「もっと見る」系のボタンがあれば押す
@@ -261,19 +261,32 @@ def fetch_text(page, d):
     return page.inner_text("body")
 
 
+DT_RE = re.compile(r"(\d{1,2})/(\d{1,2})\s+(\d{1,2}):(\d{2})")
+
+
 def parse(text, stop_keyword=None):
+    """結果の文章から、便ごとの空席を読み取る。
+    各便には「出発の日時」「到着の日時」が順に出てくるので、偶数番目を出発として使う。"""
     result = {}
-    for seg in text.split("運賃確認・ご予約はこちら")[:-1]:
-        if stop_keyword and stop_keyword not in seg:
+    deps = list(DT_RE.finditer(text))[0::2]
+    for i, m in enumerate(deps):
+        nxt = deps[i + 1].start() if i + 1 < len(deps) else len(text)
+        seg = text[m.end(): nxt]
+        btn = "運賃確認・ご予約はこちら"
+        if btn in seg:
+            seg = seg[: seg.index(btn) + len(btn)]  # ボタンの後ろ(注意書きなど)は見ない
+        else:
+            seg = seg[:350]
+        pre = text[max(0, m.start() - 80): m.start()]
+        if stop_keyword and stop_keyword not in pre:
             continue
-        m = re.search(r"(\d{1,2}):(\d{2})", seg)
-        if not m:
-            continue
-        dep = f"{int(m.group(1)):02d}:{m.group(2)}"
+        dep = f"{int(m.group(3)):02d}:{m.group(4)}"
         seats = re.search(r"残り\s*\d+\s*席", seg)
         if any(u in seg for u in UNAVAILABLE):
             avail = False
         elif seats or "空席" in seg:
+            avail = True
+        elif "運賃確認・ご予約" in seg:
             avail = True
         else:
             avail = None
@@ -363,7 +376,7 @@ def run_once(p, show):
             text = fetch_text(page, d)
             found = parse(text, cfg.get("stop_keyword"))
             log(d, found)
-            log("結果の便数(予約ボタン数):", text.count("運賃確認・ご予約はこちら"))
+            log("結果の便数:", len(found))
             if cfg.get("earliest_only"):
                 after = cfg.get("earliest_after", "05:00")
                 cands = sorted(t for t in found if t >= after)

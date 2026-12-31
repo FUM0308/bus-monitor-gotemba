@@ -247,6 +247,17 @@ def fetch_text(page, d):
         "() => /運賃確認|見つかりません|ありません/.test(document.body.innerText)",
         timeout=30000)
     page.wait_for_timeout(1500)
+    # 便が多い場合に備え、下までスクロールし、「もっと見る」系のボタンがあれば押す
+    more = re.compile(r"もっと見る|さらに表示|続きを見る|さらに\d+件|次の\d+件")
+    for _ in range(6):
+        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+        page.wait_for_timeout(800)
+        btn = page.get_by_text(more).filter(visible=True)
+        if btn.count() == 0:
+            break
+        log("「もっと見る」系のボタンを押します")
+        btn.first.click(timeout=5000)
+        page.wait_for_timeout(1500)
     return page.inner_text("body")
 
 
@@ -349,8 +360,10 @@ def run_once(p, show):
     for d in dates:
         page = ctx.new_page()
         try:
-            found = parse(fetch_text(page, d), cfg.get("stop_keyword"))
+            text = fetch_text(page, d)
+            found = parse(text, cfg.get("stop_keyword"))
             log(d, found)
+            log("結果の便数(予約ボタン数):", text.count("運賃確認・ご予約はこちら"))
             if cfg.get("earliest_only"):
                 after = cfg.get("earliest_after", "05:00")
                 cands = sorted(t for t in found if t >= after)
@@ -359,6 +372,8 @@ def run_once(p, show):
                     log(f"{d}: 対象の便が見つかりません")
             else:
                 targets = cfg["times"]
+            if any(t not in found for t in targets):
+                log("RESULT TEXT:", text[:1800].replace("\n", " / "))
             for t in targets:
                 avail, seats = found.get(t, (None, ""))
                 key = f"{d.isoformat()}_{t}"

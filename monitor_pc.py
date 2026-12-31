@@ -182,7 +182,27 @@ def click_next_month(page):
             loc.first.click()
             page.wait_for_timeout(400)
             return
-    raise RuntimeError("カレンダーの「次の月」ボタンが見つかりません")
+    res = page.evaluate("""() => {
+      const hdr = [...document.querySelectorAll('.datepicker-header')].find(e => {
+        const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      if (!hdr) return 'no-header';
+      const root = (hdr.parentElement && hdr.parentElement.closest('[class*="datepicker"], .modal, [role="dialog"]')) || document.body;
+      const arrows = ['→', '›', '>', '＞', '»', '▶'];
+      const cands = [...root.querySelectorAll('*')].filter(e => {
+        const t = (e.textContent || '').trim();
+        const r = e.getBoundingClientRect();
+        if (r.width <= 0 || r.height <= 0) return false;
+        const cls = String(e.className || '') + ' ' + (e.getAttribute('aria-label') || '');
+        return (e.children.length === 0 && arrows.includes(t)) || /next|forward|right/i.test(cls);
+      });
+      if (!cands.length) return 'no-arrow';
+      cands[0].click();
+      return 'clicked';
+    }""")
+    log("次の月ボタン(JS代替):", res)
+    if res != "clicked":
+        raise RuntimeError("カレンダーの「次の月」ボタンが見つかりません")
+    page.wait_for_timeout(600)
 
 
 def set_date(page, d):
@@ -230,9 +250,11 @@ def fetch_text(page, d):
     return page.inner_text("body")
 
 
-def parse(text):
+def parse(text, stop_keyword=None):
     result = {}
     for seg in text.split("運賃確認・ご予約はこちら")[:-1]:
+        if stop_keyword and stop_keyword not in seg:
+            continue
         m = re.search(r"(\d{1,2}):(\d{2})", seg)
         if not m:
             continue
@@ -327,9 +349,17 @@ def run_once(p, show):
     for d in dates:
         page = ctx.new_page()
         try:
-            found = parse(fetch_text(page, d))
+            found = parse(fetch_text(page, d), cfg.get("stop_keyword"))
             log(d, found)
-            for t in cfg["times"]:
+            if cfg.get("earliest_only"):
+                after = cfg.get("earliest_after", "05:00")
+                cands = sorted(t for t in found if t >= after)
+                targets = cands[:1]
+                if not targets:
+                    log(f"{d}: 対象の便が見つかりません")
+            else:
+                targets = cfg["times"]
+            for t in targets:
                 avail, seats = found.get(t, (None, ""))
                 key = f"{d.isoformat()}_{t}"
                 if avail is None:
@@ -337,7 +367,7 @@ def run_once(p, show):
                     continue
                 if avail and not state.get(key, False):
                     notify("🚌 空席が出ました",
-                           f"{d.month}/{d.day} {t}発 新宿→草津温泉 {seats}")
+                           f"{d.month}/{d.day} {t}発 {cfg.get('label', '新宿→草津温泉')} {seats}")
                 state[key] = avail
         except Blocked as e:
             error_msg = str(e)
